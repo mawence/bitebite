@@ -7,19 +7,258 @@
   <meta name="description" content="Courte description du site (SEO)." />
   <link rel="icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/assets/css/style.css" />
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    user-select: none; -webkit-user-select: none;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  }
+  #cover { max-width: 40vmin; max-height: 40vmin; cursor: pointer; -webkit-user-drag: none; --a: 4px; }
+  #cover.shake { animation: shake .35s; }
+  @keyframes shake {
+    0%, 100% { transform: none; }
+    20% { transform: translateX(calc(var(--a) * -1)) rotate(-2deg); }
+    40% { transform: translateX(var(--a)) rotate(2deg); }
+    60% { transform: translateX(calc(var(--a) * -.6)) rotate(-1deg); }
+    80% { transform: translateX(calc(var(--a) * .6)) rotate(1deg); }
+  }
+  .shard {
+    position: fixed; pointer-events: none; background-repeat: no-repeat;
+    transition: transform .9s cubic-bezier(.15,.7,.3,1), opacity .9s ease-in;
+  }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: none; touch-action: none; }
+</style>
 </head>
 <body>
+<img id="cover" alt="">
+<canvas id="game"></canvas>
 
-  <main id="main-content" tabindex="-1">
-    <h1>BiteBite.fr</h1>
-    <p>Superbe</p>
-    <img class="image" src="j.png" alt="image du j"></img>
-  </main>
+<script>
+// ===== Réglages : noms des fichiers dans le dossier assets =====
+const CONFIG = {
+  image:   'assets/image.png',   // image affichée au départ
+  poule:   'assets/poule.png',
+  oeuf:    'assets/oeuf.png',
+  chevaux: ['assets/cheval1.png', 'assets/cheval2.png', 'assets/cheval3.png'],
+  clics:   6,                    // nombre de clics avant l'explosion
+  grossit: [10, 20, 30, 40],     // scores où l'œuf grossit
+  croissance: 0.15               // +15 % de taille à chaque palier
+};
 
-  <footer>
-    <p>© 2027 — BiteBite</p>
-  </footer>
+// ===== Chargement des images =====
+function load(src) {
+  const i = new Image();
+  i.onload = () => { i.ok = true; };
+  i.src = src;
+  return i;
+}
+const imgPoule = load(CONFIG.poule);
+const imgOeuf = load(CONFIG.oeuf);
+const imgChevaux = CONFIG.chevaux.map(load);
+const ratio = img => img && img.ok ? img.naturalWidth / img.naturalHeight : null;
 
-  <script src="/assets/js/main.js" defer></script>
+// ===== Écran de départ =====
+const cover = document.getElementById('cover');
+const FALLBACK = 'data:image/svg+xml,' + encodeURIComponent(
+  "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><rect width='200' height='200' rx='20' fill='#fff'/></svg>");
+cover.onerror = () => { cover.onerror = null; cover.src = FALLBACK; };
+cover.src = CONFIG.image;
+
+let clics = 0;
+cover.addEventListener('click', () => {
+  if (++clics >= CONFIG.clics) return explode();
+  cover.style.setProperty('--a', (3 + clics * 3) + 'px');
+  cover.classList.remove('shake');
+  void cover.offsetWidth;
+  cover.classList.add('shake');
+});
+
+function explode() {
+  const r = cover.getBoundingClientRect(), n = 8, w = r.width / n, h = r.height / n;
+  const src = cover.src.replace(/"/g, '%22');
+  const shards = [];
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const d = document.createElement('div');
+    d.className = 'shard';
+    d.style.cssText =
+      `left:${r.left + i * w}px;top:${r.top + j * h}px;width:${w}px;height:${h}px;` +
+      `background-image:url("${src}");background-size:${r.width}px ${r.height}px;` +
+      `background-position:${-i * w}px ${-j * h}px`;
+    d.dx = (i + .5 - n / 2) / n;
+    d.dy = (j + .5 - n / 2) / n;
+    document.body.appendChild(d);
+    shards.push(d);
+  }
+  cover.style.display = 'none';
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const f = Math.max(innerWidth, innerHeight) * 1.5;
+    for (const d of shards) {
+      const k = f * (.5 + Math.random() * .5);
+      const x = (d.dx + (Math.random() - .5) * .3) * k;
+      const y = (d.dy + (Math.random() - .5) * .3) * k;
+      d.style.transform = `translate(${x}px, ${y}px) rotate(${(Math.random() - .5) * 720}deg)`;
+      d.style.opacity = 0;
+    }
+  }));
+  setTimeout(() => { shards.forEach(d => d.remove()); startGame(); }, 900);
+}
+
+// ===== Jeu (unités : hauteur de l'écran = 1) =====
+const cv = document.getElementById('game'), ctx = cv.getContext('2d');
+let W, H, dpr, VW;
+function resize() {
+  dpr = devicePixelRatio || 1; W = innerWidth; H = innerHeight; VW = W / H;
+  cv.width = W * dpr; cv.height = H * dpr;
+}
+addEventListener('resize', resize);
+resize();
+
+const GRAVITE = 2.6, SAUT = -0.72, VMAX = 1.3, VITESSE = 0.42;
+const TROU = 0.3, ECART = 0.6, CASE_H = 0.1, CASE_W = 0.14;
+const OEUF_H = 0.075, POULE_H = 0.16;
+
+let state = 'off', t = 0, score = 0, egg, hen, cols = [];
+const eggX = () => Math.min(VW * 0.3, 0.45);
+
+function reset() {
+  state = 'ready'; t = 0; score = 0; cols = [];
+  hen = { x: eggX(), y: 0.42 };
+  egg = { y: 0, vy: 0, s: 0, g: 1 };
+}
+
+function input() {
+  if (state === 'ready') { state = 'laying'; t = 0; }
+  else if (state === 'play') egg.vy = SAUT;
+  else if (state === 'dead' && t > 0.6) reset();
+}
+
+function horse(y) {
+  const ok = imgChevaux.filter(i => i.ok);
+  const img = ok.length ? ok[Math.random() * ok.length | 0] : null;
+  const a = ratio(img) || 1.3;
+  let w = CASE_W, h = CASE_W / a;
+  if (h > CASE_H) { h = CASE_H; w = CASE_H * a; }
+  return { img, dx: (CASE_W - w) / 2 + (Math.random() - .5) * .02, y: y + (CASE_H - h) / 2, w, h };
+}
+
+function column(x) {
+  const centre = 0.2 + Math.random() * 0.6, haut = centre - TROU / 2, bas = centre + TROU / 2;
+  const hs = [];
+  for (let y = haut - CASE_H; y > -CASE_H; y -= CASE_H) hs.push(horse(y));
+  for (let y = bas; y < 1; y += CASE_H) hs.push(horse(y));
+  return { x, hs, passed: false };
+}
+
+function hit() {
+  const cx = eggX(), cy = egg.y, r = OEUF_H * 0.36 * egg.g;
+  for (const c of cols) {
+    if (c.x > cx + r + CASE_W || c.x + 2 * CASE_W < cx - r) continue;
+    for (const h of c.hs) {
+      const ix = h.w * .12, iy = h.h * .12;
+      const x0 = c.x + h.dx + ix, x1 = c.x + h.dx + h.w - ix, y0 = h.y + iy, y1 = h.y + h.h - iy;
+      const nx = Math.max(x0, Math.min(cx, x1)), ny = Math.max(y0, Math.min(cy, y1));
+      if ((cx - nx) ** 2 + (cy - ny) ** 2 < r * r) return true;
+    }
+  }
+  return false;
+}
+
+function update(dt) {
+  t += dt;
+  if (state === 'laying') {
+    const k = Math.min(t / 0.5, 1), e = 1 - (1 - k) ** 3;
+    const bas = hen.y + POULE_H / 2;
+    egg.s = 0.2 + 0.8 * e;
+    egg.y = bas - OEUF_H * 0.4 + OEUF_H * 0.95 * e;
+    if (k === 1) { state = 'play'; t = 0; egg.vy = SAUT * 0.8; }
+  } else if (state === 'play' || state === 'dead') {
+    egg.vy = Math.min(egg.vy + GRAVITE * dt, VMAX);
+    egg.y += egg.vy * dt;
+    if (state !== 'play') return;
+    if (egg.y < OEUF_H * egg.g / 2) { egg.y = OEUF_H * egg.g / 2; egg.vy = 0; }
+    hen.x -= VITESSE * dt;
+    for (const c of cols) c.x -= VITESSE * dt;
+    cols = cols.filter(c => c.x > -CASE_W * 1.5);
+    let last = cols[cols.length - 1];
+    while (!last || last.x + ECART <= VW + CASE_W) {
+      last = column(last ? last.x + ECART : Math.max(VW + 0.1, eggX() + 0.9));
+      cols.push(last);
+    }
+    for (const c of cols) if (!c.passed && c.x + CASE_W < eggX()) { c.passed = true; score++; }
+    const cible = 1 + CONFIG.croissance * CONFIG.grossit.filter(n => score >= n).length;
+    egg.g += (cible - egg.g) * Math.min(1, dt * 6);
+    if (egg.y > 1 || hit()) { state = 'dead'; t = 0; }
+  }
+}
+
+function drawEgg() {
+  const h = OEUF_H * egg.s * egg.g, w = h * (ratio(imgOeuf) || 0.78);
+  ctx.save();
+  ctx.translate(eggX(), egg.y);
+  if (state !== 'laying') ctx.rotate(Math.max(-0.5, Math.min(egg.vy * 0.9, 1.4)));
+  if (imgOeuf.ok) ctx.drawImage(imgOeuf, -w / 2, -h / 2, w, h);
+  else { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+}
+
+function drawHen() {
+  const sq = state === 'laying' ? Math.sin(Math.min(t / 0.5, 1) * Math.PI) * 0.1 : 0;
+  const h = POULE_H * (1 - sq), w = POULE_H * (ratio(imgPoule) || 1) * (1 + sq * 0.5);
+  const bas = hen.y + POULE_H / 2;
+  if (imgPoule.ok) ctx.drawImage(imgPoule, hen.x - w / 2, bas - h, w, h);
+  else { ctx.fillStyle = '#888'; ctx.fillRect(hen.x - w / 2, bas - h, w, h); }
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+
+  const s = H * dpr;
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  for (const c of cols) for (const h of c.hs) {
+    if (h.img) ctx.drawImage(h.img, c.x + h.dx, h.y, h.w, h.h);
+    else { ctx.fillStyle = '#555'; ctx.fillRect(c.x + h.dx, h.y, h.w, h.h); }
+  }
+  if (state === 'laying') { drawEgg(); drawHen(); }
+  else {
+    if (hen.x > -0.3) drawHen();
+    if (state !== 'ready') drawEgg();
+  }
+
+  if (state === 'play' || state === 'dead') {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const big = state === 'dead';
+    ctx.font = `${(H * (big ? 0.12 : 0.06)) | 0}px system-ui, sans-serif`;
+    ctx.fillText(score, W / 2, big ? H / 2 : H * 0.08);
+  }
+}
+
+let prev = 0;
+function loop(now) {
+  const dt = Math.min((now - prev) / 1000, 1 / 30);
+  prev = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function startGame() {
+  cv.style.display = 'block';
+  reset();
+  prev = performance.now();
+  requestAnimationFrame(loop);
+}
+
+cv.addEventListener('pointerdown', e => { e.preventDefault(); input(); });
+addEventListener('keydown', e => {
+  if (state === 'off' || e.repeat) return;
+  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); input(); }
+});
+</script>
 </body>
 </html>
